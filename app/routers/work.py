@@ -9,7 +9,10 @@ from ..schemas import DatasetProgressOut, FinishedSentenceOut, SubmitIn, SubmitO
 
 router = APIRouter(prefix="/work", tags=["work"])
 
-# Reward formula, single source of truth (see README): greatest(min_reward, round(cost * rate)).
+# Reward formula, single source of truth:
+#   if   difficulty = 'hard' and length_tier = 'long'   -> 500 UGX
+#   elif difficulty = 'hard' and length_tier = 'medium' -> 350 UGX
+#   else                                                -> 250 UGX
 EFFECTIVE_COST_SQL = """case
     when s.difficulty = 'hard'
      and length(s.noisy_english) - length(replace(s.noisy_english, '.', '')) > 2
@@ -17,16 +20,17 @@ EFFECTIVE_COST_SQL = """case
     else s.cost
 end"""
 
-TIER_MULTIPLIER_SQL = """case coalesce(s.length_tier, case
+RESOLVED_TIER_SQL = """coalesce(s.length_tier, case
     when s.length_words <= 30 then 'short'
     when s.length_words <= 70 then 'medium'
     else 'long'
-end)
-    when 'short' then 0.75
-    when 'medium' then 1.25
-    when 'long' then 2.00
-    else 1.00
-end"""
+end)"""
+
+REWARD_UGX_SQL = """case
+    when s.difficulty = 'hard' and ({resolved_tier}) = 'long' then 500
+    when s.difficulty = 'hard' and ({resolved_tier}) = 'medium' then 350
+    else 250
+end""".format(resolved_tier=RESOLVED_TIER_SQL)
 
 VALIDATION_TARGET = 10_000
 
@@ -39,40 +43,22 @@ with pick as (
     and (
       %(tier)s::text is null
       or %(tier)s::text = 'all'
-      or coalesce(s.length_tier, case
-          when s.length_words <= 30 then 'short'
-          when s.length_words <= 70 then 'medium'
-          else 'long'
-      end) = %(tier)s::text
+      or {resolved_tier} = %(tier)s::text
     )
   order by coalesce(s.claimed_by = %(me)s and s.claim_expires_at >= now(), false) desc,  -- resume my own open claim first
            {effective_cost} desc, s.id
   limit 1
   for update skip locked
-),
-rs_cfg as (
-  select coalesce(rate_ugx, 2000) as rate_ugx,
-         coalesce(min_reward_ugx, 100) as min_reward_ugx
-  from (
-    select rate_ugx, min_reward_ugx from reward_settings limit 1
-  ) sub
-  union all
-  select 2000 as rate_ugx, 100 as min_reward_ugx
-  limit 1
 )
 update sentences s
    set claimed_by = %(me)s, claim_expires_at = now() + make_interval(mins => %(mins)s)
-  from pick, rs_cfg
+  from pick
  where s.id = pick.id
 returning s.id, s.noisy_english, s.attempted, s.difficulty,
-          coalesce(s.length_tier, case
-              when s.length_words <= 30 then 'short'
-              when s.length_words <= 70 then 'medium'
-              else 'long'
-          end) as length_tier,
+          {resolved_tier} as length_tier,
           s.length_words,
-          greatest(rs_cfg.min_reward_ugx, round(({effective_cost}) * rs_cfg.rate_ugx * ({tier_multiplier})))::int as reward_ugx
-""".format(effective_cost=EFFECTIVE_COST_SQL, tier_multiplier=TIER_MULTIPLIER_SQL)
+          ({reward_ugx})::int as reward_ugx
+""".format(effective_cost=EFFECTIVE_COST_SQL, resolved_tier=RESOLVED_TIER_SQL, reward_ugx=REWARD_UGX_SQL)
 
 
 def _is_budget_exhausted(conn: psycopg.Connection) -> bool:
@@ -194,24 +180,13 @@ def submit(sentence_id: int, body: SubmitIn, user: dict = Depends(current_user),
             "The translation is identical to the AI attempt. If the AI was completely accurate, confirm unchanged, or fix any translation errors."
         )
 
-    # The reward is computed here from reward_settings with resilient fallback
+    # The reward is computed server-side from the flat tier/difficulty schedule
     row = conn.execute(
-        """with rs_cfg as (
-             select coalesce(rate_ugx, 2000) as rate_ugx,
-                    coalesce(min_reward_ugx, 100) as min_reward_ugx
-             from (
-               select rate_ugx, min_reward_ugx from reward_settings limit 1
-             ) sub
-             union all
-             select 2000 as rate_ugx, 100 as min_reward_ugx
-             limit 1
-           )
-           update sentences s
+        """update sentences s
               set clean_lug = %s, validated_by = %s, validated_at = now(), claimed_by = null, claim_expires_at = null,
-                    reward_ugx = greatest(rs_cfg.min_reward_ugx, round(({effective_cost}) * rs_cfg.rate_ugx * ({tier_multiplier})))::int
-             from rs_cfg
+                  reward_ugx = ({reward_ugx})::int
             where s.id = %s and s.validated_by is null and s.claimed_by = %s
-        returning s.reward_ugx""".format(effective_cost=EFFECTIVE_COST_SQL, tier_multiplier=TIER_MULTIPLIER_SQL),
+        returning s.reward_ugx""".format(reward_ugx=REWARD_UGX_SQL),
         (body.clean_lug, user["id"], sentence_id, user["id"])).fetchone()
     if row is None:
         raise HTTPException(409, "This sentence is no longer assigned to you. Load the next one.")
