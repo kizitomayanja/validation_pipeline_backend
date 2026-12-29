@@ -41,8 +41,8 @@ def main() -> None:
             conn.execute("""
                 update sentences
                 set length_tier = case
-                    when length_words <= 15 then 'short'
-                    when length_words <= 40 then 'medium'
+                    when length_words <= 30 then 'short'
+                    when length_words <= 70 then 'medium'
                     else 'long'
                 end
                 where length_tier is null
