@@ -142,13 +142,13 @@ def test_hard_sentence_with_more_than_two_full_stops_has_doubled_cost(client):
     sql("update sentences set noisy_english = 'First. Second. Third.', cost = 0.4 where id = 1")
     sentence = client.get("/work/next", headers=h).json()
     assert sentence["id"] == 1
-    assert sentence["reward_ugx"] == 1200
+    assert sentence["reward_ugx"] == 250
     submitted = client.post(
         "/work/1/submit",
         headers=h,
         json={"clean_lug": "ok"},
     )
-    assert submitted.json()["reward_ugx"] == 1200
+    assert submitted.json()["reward_ugx"] == 250
     assert float(sql("select cost from sentences where id = 1", fetch=True)[0][0]) == 0.4
 
 
@@ -158,13 +158,13 @@ def test_hard_sentence_with_two_full_stops_keeps_original_cost(client):
     sql("update sentences set noisy_english = 'First. Second.', cost = 0.4 where id = 1")
     sentence = client.get("/work/next", headers=h).json()
     assert sentence["id"] == 1
-    assert sentence["reward_ugx"] == 600
+    assert sentence["reward_ugx"] == 250
 
 
 def test_next_serves_highest_cost_and_resumes_the_same_claim(client):
     h, _ = make_user(client)
     s = client.get("/work/next", headers=h).json()
-    assert (s["id"], s["reward_ugx"], s["difficulty"]) == (1, 1350, "hard")
+    assert (s["id"], s["reward_ugx"], s["difficulty"]) == (1, 250, "hard")
     assert client.get("/work/next", headers=h).json()["id"] == 1   # page refresh gets the same sentence
 
 
@@ -190,9 +190,9 @@ def test_submit_stores_translation_and_server_side_reward(client):
     h, _ = make_user(client)
     s = client.get("/work/next", headers=h).json()
     r = client.post(f"/work/{s['id']}/submit", headers=h, json={"clean_lug": "  Olina okuziyira?  ", "reward_ugx": 999999})
-    assert r.json() == {"reward_ugx": 1350}   # client-supplied reward is ignored
+    assert r.json() == {"reward_ugx": 250}   # client-supplied reward is ignored
     row = sql("select clean_lug, attempted, reward_ugx, validated_by is not null as v, claimed_by from sentences where id = 1", fetch=True)[0]
-    assert row == ("Olina okuziyira?", "attempt 1", 1350, True, None)   # trimmed; original `attempted` untouched
+    assert row == ("Olina okuziyira?", "attempt 1", 250, True, None)   # trimmed; original `attempted` untouched
     assert client.post("/work/1/submit", headers=h, json={"clean_lug": "again"}).status_code == 409
     assert client.post(f"/work/{s['id']}/submit", headers=h, json={"clean_lug": "   "}).status_code == 422
 
@@ -203,10 +203,10 @@ def test_minimum_reward_applies_to_low_cost_sentences(client):
     for sid in (1, 2):   # burn the two costly ones so a low-cost sentence is next
         client.get("/work/next", headers=h); client.post(f"/work/{sid}/submit", headers=h, json={"clean_lug": "x"})
     s = client.get("/work/next", headers=h).json()
-    assert s["id"] == 3 and s["reward_ugx"] == 100   # round(0.05*2000)=100
+    assert s["id"] == 3 and s["reward_ugx"] == 250   # flat base rate for non-hard-medium/long sentences
     sql("update sentences set cost = 0 where id = 3")
     sql("update sentences set claimed_by = null where id = 3")
-    assert client.get("/work/next", headers=h).json()["reward_ugx"] == 100   # zero cost still pays the minimum
+    assert client.get("/work/next", headers=h).json()["reward_ugx"] == 250   # zero cost still pays 250 UGX
 
 
 def test_skip_never_returns_the_same_sentence_and_queue_ends_with_204(client):
@@ -248,33 +248,33 @@ def test_payment_methods(client):
 def test_balance_and_full_cash_out_lifecycle(client, admin):
     h, _ = make_user(client)
     assert client.get("/me/balance", headers=h).json() == dict(total_earned_ugx=0, available_ugx=0, pending_ugx=0, paid_out_ugx=0, validated_count=0, min_cashout_ugx=1000)
-    earned = earn(client, h, 2)
-    assert earned == 2100
-    assert client.get("/me/balance", headers=h).json()["available_ugx"] == 2100
+    earned = earn(client, h, 4)
+    assert earned == 1000
+    assert client.get("/me/balance", headers=h).json()["available_ugx"] == 1000
 
     assert client.post("/payouts", headers=h, json={"payment_method_id": "00000000-0000-0000-0000-000000000000"}).status_code == 400
     m = add_method(client, h).json()
     r = client.post("/payouts", headers=h, json={"payment_method_id": m["id"]})
-    assert r.status_code == 201 and r.json()["amount_ugx"] == 2100 and r.json()["status"] == "pending"
+    assert r.status_code == 201 and r.json()["amount_ugx"] == 1000 and r.json()["status"] == "pending"
     assert r.json()["account_name"] == "Ann N. Validator"
     b = client.get("/me/balance", headers=h).json()
-    assert (b["total_earned_ugx"], b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (2100, 0, 2100, 0)
+    assert (b["total_earned_ugx"], b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (1000, 0, 1000, 0)
     assert client.post("/payouts", headers=h, json={"payment_method_id": m["id"]}).status_code == 409   # one pending at a time
 
     # editing/removing the method later doesn't change the payout record
     client.delete(f"/me/payment-methods/{m['id']}", headers=h)
     pid = client.get("/payouts", headers=h).json()[0]["id"]
     pend = client.get("/admin/payouts?status=pending", headers=admin).json()
-    assert len(pend) == 1 and pend[0]["user_email"] == "a@example.com" and pend[0]["sentence_count"] == 2 and pend[0]["phone_number"] == "+256772123456"
+    assert len(pend) == 1 and pend[0]["user_email"] == "a@example.com" and pend[0]["sentence_count"] == 4 and pend[0]["phone_number"] == "+256772123456"
 
     assert client.post(f"/admin/payouts/{pid}/mark-paid", headers=h, json={"provider_reference": "MP123456"}).status_code == 403
     assert client.post(f"/admin/payouts/{pid}/mark-paid", headers=admin, json={"provider_reference": "x"}).status_code == 422
     ok = client.post(f"/admin/payouts/{pid}/mark-paid", headers=admin, json={"provider_reference": "MP123456"})
     assert ok.status_code == 200 and ok.json()["status"] == "paid" and ok.json()["provider_reference"] == "MP123456"
     assert client.post(f"/admin/payouts/{pid}/mark-paid", headers=admin, json={"provider_reference": "MP999"}).status_code == 409
-    assert sql("select count(*) from sentences where paid_status and paid_at is not null and payout_id = %s", (pid,), fetch=True)[0][0] == 2
+    assert sql("select count(*) from sentences where paid_status and paid_at is not null and payout_id = %s", (pid,), fetch=True)[0][0] == 4
     b = client.get("/me/balance", headers=h).json()
-    assert (b["total_earned_ugx"], b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (2100, 0, 0, 2100)
+    assert (b["total_earned_ugx"], b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (1000, 0, 0, 1000)
 
 
 def test_cash_out_rules_and_rejection_releases_money(client, admin):
@@ -282,7 +282,7 @@ def test_cash_out_rules_and_rejection_releases_money(client, admin):
     m = add_method(client, h).json()
     r = client.post("/payouts", headers=h, json={"payment_method_id": m["id"]})
     assert r.status_code == 400 and "UGX 1,000" in r.json()["detail"]
-    earn(client, h, 1)   # 1350
+    earn(client, h, 4)   # 1000
     other, _ = make_user(client, "b@example.com")
     om = add_method(client, other, "0701234567", "Bee", "airtel").json()
     assert client.post("/payouts", headers=h, json={"payment_method_id": om["id"]}).status_code == 400   # not your account
@@ -290,7 +290,7 @@ def test_cash_out_rules_and_rejection_releases_money(client, admin):
     rej = client.post(f"/admin/payouts/{pid}/reject", headers=admin, json={"reason": "Name does not match"})
     assert rej.status_code == 200 and rej.json()["status"] == "rejected"
     b = client.get("/me/balance", headers=h).json()
-    assert (b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (1350, 0, 0)   # released
+    assert (b["available_ugx"], b["pending_ugx"], b["paid_out_ugx"]) == (1000, 0, 0)   # released
     assert client.post("/payouts", headers=h, json={"payment_method_id": m["id"]}).status_code == 201   # can ask again
     assert client.get("/admin/payouts", headers=admin).json()[0]["status"] in ("rejected", "pending")
     assert client.get("/admin/payouts", headers=h).status_code == 403
@@ -299,11 +299,11 @@ def test_cash_out_rules_and_rejection_releases_money(client, admin):
 def test_concurrent_cash_outs_pay_out_exactly_once(client):
     h, _ = make_user(client)
     m = add_method(client, h).json()
-    earn(client, h, 2)
+    earn(client, h, 4)
     with ThreadPoolExecutor(8) as ex:
         codes = list(ex.map(lambda _: client.post("/payouts", headers=h, json={"payment_method_id": m["id"]}).status_code, range(8)))
     assert sorted(codes) == [201] + [409] * 7
-    assert sql("select count(*), sum(amount_ugx) from payouts", fetch=True)[0] == (1, 2100)
+    assert sql("select count(*), sum(amount_ugx) from payouts", fetch=True)[0] == (1, 1000)
 
 
 def test_concurrent_next_gives_each_validator_a_different_sentence(client):
@@ -366,8 +366,12 @@ def test_real_dataset_imports_and_serves(client):
     assert sql("select count(*) from sentences", fetch=True)[0][0] == 16061
     h, _ = make_user(client)
     s = client.get("/work/next", headers=h).json()
-    top = sql("select max(cost) from sentences", fetch=True)[0][0]
-    assert s["reward_ugx"] == round(float(top) * 2000) and s["noisy_english"] and s["attempted"]
+    expected_reward = (
+        500 if s["difficulty"] == "hard" and s["length_tier"] == "long"
+        else 350 if s["difficulty"] == "hard" and s["length_tier"] == "medium"
+        else 250
+    )
+    assert s["reward_ugx"] == expected_reward and s["noisy_english"] and s["attempted"]
 
 
 # ------------------------------------------------------------------ admin budget & oversight & review
@@ -415,7 +419,7 @@ def test_admin_overview_metrics(client, admin):
     assert ov_after["validated_sentences"] == 1
     assert ov_after["unvalidated_sentences"] == 3
     assert ov_after["completion_percentage"] == 25.0
-    assert ov_after["total_earned_ugx"] == 1350
+    assert ov_after["total_earned_ugx"] == 250
 
     # Non-admin rejected
     assert client.get("/admin/overview", headers=val_h).status_code == 403
@@ -579,15 +583,16 @@ def test_admin_export_stats_and_csv_download(client, admin):
 def test_custom_partial_cashout_and_bounds(client, admin):
     h, _ = make_user(client, "partial_cashout@example.com")
     m = add_method(client, h).json()
-    earn(client, h, 2)  # earns 2100
+    sql("update sentences set length_tier = 'long' where id = 1")  # hard + long = 500
+    earn(client, h, 4)  # earns 500 + 250 + 250 + 250 = 1250
     bal = client.get("/me/balance", headers=h).json()
-    assert bal["available_ugx"] == 2100
+    assert bal["available_ugx"] == 1250
 
     # Below minimum (500 < 1000)
     r_low = client.post("/payouts", headers=h, json={"payment_method_id": m["id"], "amount_ugx": 500})
     assert r_low.status_code in (400, 422)
 
-    # Exceeds available (5000 > 2800)
+    # Exceeds available (5000 > 1250)
     r_high = client.post("/payouts", headers=h, json={"payment_method_id": m["id"], "amount_ugx": 5000})
     assert r_high.status_code == 400
 
@@ -599,7 +604,7 @@ def test_custom_partial_cashout_and_bounds(client, admin):
 
     # Remaining balance check
     b = client.get("/me/balance", headers=h).json()
-    assert b["available_ugx"] == 1100
+    assert b["available_ugx"] == 250
     assert b["pending_ugx"] == 1000
 
 
@@ -626,7 +631,7 @@ def test_tickets_role_routing_and_messaging(client, admin):
 
     # 2. Validator creates a payment method, requests payout, and creates a payout issue ticket
     m = add_method(client, val_h).json()
-    earn(client, val_h, 1)
+    earn(client, val_h, 4)
     payout = client.post("/payouts", headers=val_h, json={"payment_method_id": m["id"]}).json()
 
     r_pay = client.post("/tickets", headers=val_h, json={
@@ -802,39 +807,46 @@ def test_tier_switching_without_manual_skip_e2e(client):
     assert r_all.json()["id"] == 3
 
 
-def test_option_b_calibrated_tier_reward_multipliers(client):
+def test_flat_tier_difficulty_pricing_structure(client):
+    """Verify exact rule: if (hard && long) 500 else if (hard && medium/standard) 350 else 250."""
     from conftest import sql
     h, _ = make_user(client, "tier_pricing_user@example.com")
-    sql("update reward_settings set rate_ugx = 200, min_reward_ugx = 100")
-    sql("truncate sentence_skips, sentences restart identity cascade")
 
-    # Insert 3 sentences with identical base cost = 1.0 (one in each tier)
-    sql(
-        "insert into sentences (source_row, noisy_english, attempted, length_words, cost_raw, cost, difficulty_score, difficulty, length_tier) "
-        "values (401, 'Short prompt for headache', 'hint 1', 15, 1.0, 1.0, 1.0, 'hard', 'short'),"
-        "       (402, 'Medium prompt clinical consultation describing acute respiratory discomfort and high fever', 'hint 2', 45, 1.0, 1.0, 1.0, 'hard', 'medium'),"
-        "       (403, 'Long detailed triage monologue detailing chronic cardiovascular conditions with pedal edema lasting more than thirty days needing urgent ultrasound and ECG analysis', 'hint 3', 88, 1.0, 1.0, 1.0, 'hard', 'long')"
-    )
+    cases = [
+        # (source_row, length_words, difficulty, length_tier, expected_reward)
+        (401, 88, "hard",   "long",   500),
+        (402, 45, "hard",   "medium", 350),
+        (403, 15, "hard",   "short",  250),
+        (404, 15, "medium", "short",  250),
+        (405, 15, "easy",   "short",  250),
+        (406, 45, "medium", "medium", 250),
+        (407, 45, "easy",   "medium", 250),
+        (408, 88, "medium", "long",   250),
+        (409, 88, "easy",   "long",   250),
+        # NULL length_tier fallback based on length_words (<=30 short, <=70 medium, >70 long)
+        (410, 71, "hard",   None,     500),
+        (411, 70, "hard",   None,     350),
+        (412, 31, "hard",   None,     350),
+        (413, 30, "hard",   None,     250),
+    ]
 
-    # 1. Short sentence pays: round(1.0 * 200 * 0.75) = 150 UGX
-    r_short = client.get("/work/next?tier=short", headers=h)
-    assert r_short.status_code == 200
-    assert r_short.json()["reward_ugx"] == 150
-    assert r_short.json()["length_tier"] == "short"
-
-    # 2. Medium sentence pays: round(1.0 * 200 * 1.25) = 250 UGX
-    r_med = client.get("/work/next?tier=medium", headers=h)
-    assert r_med.status_code == 200
-    assert r_med.json()["reward_ugx"] == 250
-    assert r_med.json()["length_tier"] == "medium"
-
-    # 3. Long sentence pays: round(1.0 * 200 * 2.00) = 400 UGX
-    r_long = client.get("/work/next?tier=long", headers=h)
-    assert r_long.status_code == 200
-    assert r_long.json()["reward_ugx"] == 400
-    assert r_long.json()["length_tier"] == "long"
-
-    # 4. Verify submit credits the exact same 400 UGX upon validation
-    submitted = client.post("/work/3/submit", headers=h, json={"clean_lug": "okukola obulungi"})
-    assert submitted.status_code == 200
-    assert submitted.json()["reward_ugx"] == 400
+    for source_row, length_words, difficulty, length_tier, expected in cases:
+        sql("truncate sentence_skips, sentences restart identity cascade")
+        sql(
+            "insert into sentences (source_row, noisy_english, attempted, length_words, cost_raw, cost, difficulty_score, difficulty, length_tier) "
+            "values (%s, 'Clinical test prompt', 'hint', %s, 0.5, 0.5, 0.5, %s, %s)",
+            (source_row, length_words, difficulty, length_tier),
+        )
+        r_next = client.get("/work/next", headers=h)
+        assert r_next.status_code == 200
+        assert r_next.json()["reward_ugx"] == expected, (
+            f"GET /work/next mismatch for {(length_words, difficulty, length_tier)}: "
+            f"got {r_next.json()['reward_ugx']}, expected {expected}"
+        )
+        sid = r_next.json()["id"]
+        r_sub = client.post(f"/work/{sid}/submit", headers=h, json={"clean_lug": "okukola obulungi"})
+        assert r_sub.status_code == 200
+        assert r_sub.json()["reward_ugx"] == expected, (
+            f"POST /work/{sid}/submit mismatch for {(length_words, difficulty, length_tier)}: "
+            f"got {r_sub.json()['reward_ugx']}, expected {expected}"
+        )
