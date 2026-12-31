@@ -381,3 +381,90 @@ class TicketOut(BaseModel):
 
 class TicketDetailOut(TicketOut):
     messages: list[TicketMessageOut] = []
+
+
+# Public Transparency, Verifiable Certificates & Self-Serve Reviewer Qualification
+class PublicPayoutItemOut(BaseModel):
+    masked_name: str
+    amount_ugx: int
+    provider: Provider
+    paid_at: datetime
+    masked_reference: str | None = None
+
+
+class PublicStatsOut(BaseModel):
+    target_sentences: int
+    total_sentences: int
+    validated_sentences: int
+    verified_sentences: int
+    validated_percentage: float
+    verified_percentage: float
+    contributors_count: int
+    validators_count: int
+    reviewers_count: int
+    total_paid_ugx: int
+    completed_payouts_count: int
+    min_cashout_ugx: int
+    recent_payouts: list[PublicPayoutItemOut] = []
+
+
+class CertificateTrackOut(BaseModel):
+    tier: Literal["validator", "reviewer"]
+    title: str
+    description: str
+    threshold: int
+    current_count: int
+    progress_pct: float
+    unlocked: bool
+    code: str | None = None
+    issued_at: datetime | None = None
+
+
+class ReviewerLadderOut(BaseModel):
+    min_verified: int
+    min_accuracy: float
+    current_verified: int
+    current_accuracy: float
+    is_eligible: bool
+    has_pending_application: bool
+    pending_ticket_id: uuid.UUID | None = None
+
+
+class CredentialsOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+    role: Role
+    validated_count: int
+    verified_count: int
+    reviewed_count: int
+    accuracy_rate: float
+    reviewer_ladder: ReviewerLadderOut
+    certificates: list[CertificateTrackOut]
+
+
+class ReviewerApplicationIn(BaseModel):
+    pathway: Literal["fast_track", "diagnostic_quiz"]
+    background: str = Field(min_length=3, max_length=200)
+    diagnostic_answers: list[str] = Field(default_factory=list)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ReviewerApplicationOut(BaseModel):
+    ticket_id: uuid.UUID
+    status: TicketStatus
+    pathway: Literal["fast_track", "diagnostic_quiz"]
+    message: str
+
+
+class PublicCertificateOut(BaseModel):
+    code: str
+    tier: Literal["validator", "reviewer"]
+    title: str
+    recipient_name: str
+    role: Role
+    verified_translations_count: int
+    reviewed_sentences_count: int
+    issued_at: datetime
+    organization: str
+    status: Literal["valid"] = "valid"
+

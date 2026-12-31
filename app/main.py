@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from .config import get_settings
 from .db import make_pool
-from .routers import admin, auth, me, payouts, review, tickets, work
+from .routers import admin, auth, me, payouts, public, review, tickets, work
 
 
 @asynccontextmanager
@@ -42,7 +42,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-for r in (auth.router, me.router, work.router, payouts.router, admin.router, review.router, tickets.router):
+for r in (auth.router, me.router, work.router, payouts.router, admin.router, review.router, tickets.router, public.router):
     app.include_router(r)
 
 

@@ -850,3 +850,144 @@ def test_flat_tier_difficulty_pricing_structure(client):
             f"POST /work/{sid}/submit mismatch for {(length_words, difficulty, length_tier)}: "
             f"got {r_sub.json()['reward_ugx']}, expected {expected}"
         )
+
+
+# ------------------------------------------------------------------ public stats, reviewer ladder & certificates
+def test_public_stats_unauthenticated_and_masks_pii(client):
+    from conftest import sql
+    h, _ = make_user(client, "payout_privacy_user@example.com")
+    # Fetch the user id so we can seed a paid payout
+    uid = client.get("/me", headers=h).json()["id"]
+    sql(
+        "insert into payouts (user_id, amount_ugx, provider, phone_number, account_name, status, provider_reference, processed_at) "
+        "values (%s, 7500, 'mtn', '+256772999888', 'Amina Nabukeera', 'paid', 'TXN987654321', now())",
+        (uid,),
+    )
+    res = client.get("/public/stats")
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["target_sentences"] == 10000
+    assert data["total_paid_ugx"] >= 7500
+    assert data["completed_payouts_count"] >= 1
+    assert len(data["recent_payouts"]) >= 1
+    item = data["recent_payouts"][0]
+    assert item["masked_name"] == "A*** N."
+    assert item["masked_reference"] == "••••4321"
+    # Ensure no raw PII leaked anywhere in response text
+    raw_text = res.text
+    assert "Amina Nabukeera" not in raw_text
+    assert "payout_privacy_user@example.com" not in raw_text
+    assert "772999888" not in raw_text
+    assert "TXN987654321" not in raw_text
+
+
+def test_credentials_and_reviewer_application_flow(client):
+    h, _ = make_user(client, "aspiring_reviewer@example.com")
+    # Initial credentials should show locked certs & ineligible fast-track
+    cred = client.get("/me/credentials", headers=h)
+    assert cred.status_code == 200, cred.text
+    body = cred.json()
+    assert body["verified_count"] == 0
+    assert body["reviewer_ladder"]["is_eligible"] is False
+    assert body["reviewer_ladder"]["has_pending_application"] is False
+    assert all(c["unlocked"] is False and c["code"] is None for c in body["certificates"])
+
+    # Fast-track should be rejected when below threshold
+    bad_ft = client.post(
+        "/me/reviewer-apply",
+        headers=h,
+        json={"pathway": "fast_track", "background": "Medical Student", "diagnostic_answers": []},
+    )
+    assert bad_ft.status_code == 400
+
+    # Diagnostic quiz requires 3 non-empty answers
+    bad_quiz = client.post(
+        "/me/reviewer-apply",
+        headers=h,
+        json={"pathway": "diagnostic_quiz", "background": "Nursing Student", "diagnostic_answers": ["one", "  "]},
+    )
+    assert bad_quiz.status_code == 422
+
+    # Valid diagnostic quiz submission creates a pending role_request ticket
+    ok_app = client.post(
+        "/me/reviewer-apply",
+        headers=h,
+        json={
+            "pathway": "diagnostic_quiz",
+            "background": "Makerere MBChB Student",
+            "diagnostic_answers": [
+                "Omwana abaddemu ensimbu oba okusesema buli ky'anywa?",
+                "Owulira obulumi obusala ng'obw'ekiso mu kifuba?",
+                "Mira eddagala lino emirundi esatu olunaku oluvannyuma lw'okulya.",
+            ],
+            "notes": "Native Luganda speaker in clinical rotation.",
+        },
+    )
+    assert ok_app.status_code == 201, ok_app.text
+    ticket_id = ok_app.json()["ticket_id"]
+
+    # Duplicate pending application returns 409
+    dup_app = client.post(
+        "/me/reviewer-apply",
+        headers=h,
+        json={
+            "pathway": "diagnostic_quiz",
+            "background": "Makerere MBChB Student",
+            "diagnostic_answers": ["a1", "a2", "a3"],
+        },
+    )
+    assert dup_app.status_code == 409
+
+    # Credentials now reflect the pending application
+    cred_after = client.get("/me/credentials", headers=h).json()
+    assert cred_after["reviewer_ladder"]["has_pending_application"] is True
+    assert cred_after["reviewer_ladder"]["pending_ticket_id"] == ticket_id
+
+
+def test_certificate_signing_and_live_verification(client):
+    import uuid
+    from app.config import get_settings
+    from app.credentials import make_certificate_code
+    from conftest import sql
+
+    h, _ = make_user(client, "cert_validator@example.com")
+    uid_str = client.get("/me", headers=h).json()["id"]
+    uid = uuid.UUID(uid_str)
+    secret = get_settings().jwt_secret
+
+    # Valid signature for ineligible user must still 404
+    premature_code = make_certificate_code(uid, "validator", secret)
+    assert client.get(f"/public/certificates/{premature_code}").status_code == 404
+
+    # Tampered signature must 404
+    tampered = premature_code[:-1] + ("0" if premature_code[-1] != "0" else "1")
+    assert client.get(f"/public/certificates/{tampered}").status_code == 404
+
+    # Seed 50 verified sentences attributed to this validator
+    admin_h, _ = make_user(client, "cert_verifier_admin@example.com")
+    admin_id = client.get("/me", headers=admin_h).json()["id"]
+    sql("update profiles set role = 'admin' where id = %s", (admin_id,))
+    sql(
+        """insert into sentences (source_row, noisy_english, attempted, clean_lug, length_words, cost_raw, cost,
+                                  difficulty_score, difficulty, validated_by, validated_at, reward_ugx,
+                                  verified, verified_by, verified_at)
+           select 9000 + g, 'Clinical test ' || g, 'hint', 'okutereeza ' || g, 10, 0.2, 0.2,
+                  0.2, 'easy', %s, now(), 250, true, %s, now()
+             from generate_series(1, 50) as g""",
+        (uid_str, admin_id),
+    )
+
+    cred = client.get("/me/credentials", headers=h)
+    assert cred.status_code == 200, cred.text
+    val_cert = next(c for c in cred.json()["certificates"] if c["tier"] == "validator")
+    assert val_cert["unlocked"] is True
+    assert val_cert["code"] == premature_code
+
+    verified_res = client.get(f"/public/certificates/{val_cert['code']}")
+    assert verified_res.status_code == 200, verified_res.text
+    cert_data = verified_res.json()
+    assert cert_data["status"] == "valid"
+    assert cert_data["tier"] == "validator"
+    assert cert_data["recipient_name"] == "Ann N. Validator"
+    assert cert_data["verified_translations_count"] == 50
+
