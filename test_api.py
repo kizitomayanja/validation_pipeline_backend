@@ -854,7 +854,11 @@ def test_flat_tier_difficulty_pricing_structure(client):
 
 # ------------------------------------------------------------------ public stats, reviewer ladder & certificates
 def test_public_stats_unauthenticated_and_masks_pii(client):
+    from app.credentials import mask_provider_reference
     from conftest import sql
+    assert mask_provider_reference("manual payment") is None
+    assert mask_provider_reference("TXN987654321") == "••••4321"
+
     h, _ = make_user(client, "payout_privacy_user@example.com")
     # Fetch the user id so we can seed a paid payout
     uid = client.get("/me", headers=h).json()["id"]
@@ -866,7 +870,7 @@ def test_public_stats_unauthenticated_and_masks_pii(client):
     res = client.get("/public/stats")
     assert res.status_code == 200, res.text
     data = res.json()
-    assert data["target_sentences"] == 10000
+    assert data["target_sentences"] == data["total_sentences"]
     assert data["total_paid_ugx"] >= 7500
     assert data["completed_payouts_count"] >= 1
     assert len(data["recent_payouts"]) >= 1

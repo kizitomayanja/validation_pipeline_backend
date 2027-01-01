@@ -18,21 +18,46 @@ router = APIRouter(prefix="/public", tags=["public"])
 
 @router.get("/stats", response_model=PublicStatsOut)
 def public_stats(conn: psycopg.Connection = Depends(get_conn)):
-    """Read-only, strictly anonymized live metrics for the public landing page."""
+    """Read-only, strictly anonymized live metrics aligned with /admin/overview."""
     sentence_row = conn.execute(
         """select count(*)::int as total_sentences,
                   count(*) filter (where validated_by is not null)::int as validated_sentences,
-                  count(*) filter (where verified = true)::int as verified_sentences
+                  count(*) filter (where verified = true)::int as verified_sentences,
+                  coalesce(sum(reward_ugx) filter (where verified = true), 0)::int as verified_earnings_ugx
              from sentences"""
-    ).fetchone() or {"total_sentences": 0, "validated_sentences": 0, "verified_sentences": 0}
+    ).fetchone() or {
+        "total_sentences": 0,
+        "validated_sentences": 0,
+        "verified_sentences": 0,
+        "verified_earnings_ugx": 0,
+    }
 
     user_row = conn.execute(
         """select count(*) filter (where role = 'validator')::int as validators_count,
                   count(*) filter (where role = 'reviewer')::int as reviewers_count,
-                  count(*)::int as contributors_count
+                  count(*) filter (where role in ('validator', 'reviewer'))::int as registered_contributors_count
              from profiles
             where is_active = true"""
-    ).fetchone() or {"validators_count": 0, "reviewers_count": 0, "contributors_count": 0}
+    ).fetchone() or {
+        "validators_count": 0,
+        "reviewers_count": 0,
+        "registered_contributors_count": 0,
+    }
+
+    active_row = conn.execute(
+        """select count(distinct uid)::int as active_contributors_count
+             from (
+               select s.validated_by as uid
+                 from sentences s
+                 join profiles p on p.id = s.validated_by
+                where s.validated_by is not null and p.is_active = true
+               union
+               select s.verified_by as uid
+                 from sentences s
+                 join profiles p on p.id = s.verified_by
+                where s.verified_by is not null and p.is_active = true
+             ) active_u"""
+    ).fetchone() or {"active_contributors_count": 0}
 
     rs_row = None
     try:
@@ -77,21 +102,24 @@ def public_stats(conn: psycopg.Connection = Depends(get_conn)):
     except psycopg.errors.UndefinedTable:
         pass
 
+    total_s = int(sentence_row["total_sentences"])
     validated_count = int(sentence_row["validated_sentences"])
     verified_count = int(sentence_row["verified_sentences"])
-    validated_pct = min(100.0, round(100.0 * validated_count / VALIDATION_TARGET, 2))
-    verified_pct = min(100.0, round(100.0 * verified_count / VALIDATION_TARGET, 2))
+    validated_pct = round(100.0 * validated_count / total_s, 2) if total_s else 0.0
+    verified_pct = round(100.0 * verified_count / total_s, 2) if total_s else 0.0
 
     return PublicStatsOut(
-        target_sentences=VALIDATION_TARGET,
-        total_sentences=int(sentence_row["total_sentences"]),
+        target_sentences=total_s,
+        total_sentences=total_s,
         validated_sentences=validated_count,
         verified_sentences=verified_count,
         validated_percentage=validated_pct,
         verified_percentage=verified_pct,
-        contributors_count=int(user_row["contributors_count"]),
+        contributors_count=int(active_row["active_contributors_count"]),
+        registered_contributors_count=int(user_row["registered_contributors_count"]),
         validators_count=int(user_row["validators_count"]),
         reviewers_count=int(user_row["reviewers_count"]),
+        verified_earnings_ugx=int(sentence_row["verified_earnings_ugx"]),
         total_paid_ugx=total_paid_ugx,
         completed_payouts_count=completed_payouts_count,
         min_cashout_ugx=min_cashout_ugx,

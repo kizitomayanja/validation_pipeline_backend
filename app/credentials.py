@@ -32,9 +32,14 @@ def mask_person_name(name: str | None) -> str:
 
 
 def mask_provider_reference(ref: str | None) -> str | None:
-    """Show only the last 4 characters of a mobile money transaction reference."""
+    """Show only the last 4 characters of a real mobile money transaction ID.
+
+    Filters out free-text notes (e.g., 'manual payment') that contain whitespace or no digits.
+    """
     cleaned = (ref or "").strip()
     if len(cleaned) < 4:
+        return None
+    if any(ch.isspace() for ch in cleaned) or not any(ch.isdigit() for ch in cleaned):
         return None
     return f"••••{cleaned[-4:]}"
 

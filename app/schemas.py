@@ -400,8 +400,10 @@ class PublicStatsOut(BaseModel):
     validated_percentage: float
     verified_percentage: float
     contributors_count: int
+    registered_contributors_count: int = 0
     validators_count: int
     reviewers_count: int
+    verified_earnings_ugx: int = 0
     total_paid_ugx: int
     completed_payouts_count: int
     min_cashout_ugx: int
